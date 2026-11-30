@@ -146,4 +146,4 @@ To create a future schema migration, update `db/schema.ts` and run `npm run db:g
 Image sources and licensing notes are in `IMAGE-CREDITS.md` and `public/images/credits.json`.
 =======
 # YATRA-AI
->>>>>>> 6c6cfa05474de1023b01e4818939de257a2a5b38
+
