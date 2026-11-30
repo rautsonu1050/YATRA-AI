@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # YATRA AI
 
 A responsive India travel companion continued from the supplied YATRA project. The existing React, TypeScript, Vinext, D1 and R2 architecture is preserved.
@@ -143,3 +144,6 @@ npm test
 To create a future schema migration, update `db/schema.ts` and run `npm run db:generate` on Linux/WSL. Commit the generated SQL and migration metadata. `npm run db:local` applies pending local migrations. Hosted deployments apply the packaged migrations.
 
 Image sources and licensing notes are in `IMAGE-CREDITS.md` and `public/images/credits.json`.
+=======
+# YATRA-AI
+>>>>>>> 6c6cfa05474de1023b01e4818939de257a2a5b38
