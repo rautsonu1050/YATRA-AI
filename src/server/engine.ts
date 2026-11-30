@@ -146,7 +146,7 @@ export function buildTrip(
     const recommended = plan?.days.find(
       (tripDay) => tripDay.day === i + 1,
     )?.placeIds;
-    let pool = catalog.places.filter((x) => !seen.has(x.id) && isOpen(x, date));
+    const pool = catalog.places.filter((x) => !seen.has(x.id) && isOpen(x, date));
     pool.sort((a, b) => scorePlace(b, prefs) - scorePlace(a, prefs));
     if (recommended)
       pool.sort((a, b) => {
@@ -336,7 +336,7 @@ export function recover(trip: Trip, incident: Incident): Recovery[] {
     const used = new Set(
       days.flatMap((day) => day.items.map((i) => i.placeId)),
     );
-    let alternatives = getCatalog(trip.preferences.destination).places.filter(
+    const alternatives = getCatalog(trip.preferences.destination).places.filter(
       (place) =>
         !used.has(place.id) &&
         isOpen(place, d.date) &&

@@ -85,7 +85,7 @@ export const businessSchema = z.object({
   address: z.string().min(5).max(300),
   city: z.string().min(2).max(80),
   phone: z.string().regex(/^[+\d ()-]{7,20}$/),
-  document: z.string().optional(),
+  document: z.string().max(500).optional(),
 });
 export const offerSchema = z.object({
   businessId: z.string(),
@@ -99,7 +99,7 @@ export const offerSchema = z.object({
   lng: z.number().min(-180).max(180),
   timeWindow: z.string().min(3).max(100),
   target: z.string().min(3).max(100),
-  image: z.string().optional(),
+  image: z.string().max(500).optional(),
 });
 export const aiPlanSchema = z.object({
   title: z.string().min(3).max(150),

@@ -16,9 +16,27 @@ interface D1Database {
   ): Promise<D1Result<T>[]>;
   exec(sql: string): Promise<unknown>;
 }
+interface R2ObjectBodyLike {
+  body: ReadableStream | null;
+  httpMetadata?: {
+    contentType?: string;
+  };
+}
+interface R2BucketLike {
+  get(key: string): Promise<R2ObjectBodyLike | null>;
+  put(
+    key: string,
+    value: ArrayBuffer | Uint8Array | ReadableStream | string,
+    options?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
+}
 interface Fetcher {
   fetch(request: Request): Promise<Response>;
 }
 declare module "cloudflare:workers" {
-  export const env: { DB: D1Database; [key: string]: unknown };
+  export const env: {
+    DB: D1Database;
+    BUCKET?: R2BucketLike;
+    [key: string]: unknown;
+  };
 }

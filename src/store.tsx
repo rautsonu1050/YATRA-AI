@@ -11,6 +11,7 @@ import {
 import { toast } from "sonner";
 import type { State, Trip, Catalog, Weather } from "./lib/types";
 import { api } from "./lib/utils";
+
 const Context = createContext<{
   state: State | null;
   trip: Trip | undefined;
@@ -28,20 +29,26 @@ const Context = createContext<{
   weather: Weather | null;
   refreshWeather: () => void;
 } | null>(null);
+
 const emptyCatalog: Catalog = {
   places: [],
   stays: [],
   restaurants: [],
   experiences: [],
 };
+
 export function YatraProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [city, setCity] = useState("Delhi");
-  const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
+  const [catalogState, setCatalogState] = useState<{
+    city: string;
+    data: Catalog;
+  }>({ city: "", data: emptyCatalog });
   const [weather, setWeather] = useState<Weather | null>(null);
   const seenNotices = useRef<Set<string> | null>(null);
+
   useEffect(() => {
     if (!state) return;
     const fresh = state.notifications.filter(
@@ -64,6 +71,7 @@ export function YatraProvider({ children }: { children: ReactNode }) {
     }
     seenNotices.current = new Set(state.notifications.map((n) => n.id));
   }, [state]);
+
   const refresh = useCallback(async () => {
     try {
       const s = await api<State>("state");
@@ -75,34 +83,56 @@ export function YatraProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
   }, []);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    api<State>("state")
+      .then((s) => {
+        if (!active) return;
+        setState(s);
+        setError("");
+      })
+      .catch((e) => {
+        if (active) setError((e as Error).message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     let valid = true;
-    setCatalog(emptyCatalog);
     api<Catalog>("catalog?city=" + encodeURIComponent(city))
-      .then((x) => {
-        if (valid) setCatalog(x);
+      .then((data) => {
+        if (valid) setCatalogState({ city, data });
       })
       .catch(() => {});
     return () => {
       valid = false;
     };
   }, [city]);
+
+  const catalog = catalogState.city === city ? catalogState.data : emptyCatalog;
+
   const refreshWeather = useCallback(() => {
     api<Weather>("weather?city=" + encodeURIComponent(city))
       .then(setWeather)
       .catch(() => setWeather(null));
   }, [city]);
+
+  const hasState = !!state;
   useEffect(() => {
-    if (!state) return;
+    if (!hasState) return;
     refreshWeather();
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") refreshWeather();
     }, 15 * 60000);
     return () => clearInterval(timer);
-  }, [refreshWeather, !!state]);
+  }, [refreshWeather, hasState]);
+
   const mutate = useCallback(
     async <T,>(path: string, body: unknown, message?: string) => {
       try {
@@ -117,8 +147,10 @@ export function YatraProvider({ children }: { children: ReactNode }) {
     },
     [refresh],
   );
+
   const trip =
     state?.trips.find((t) => t.id === state.activeTripId) || state?.trips[0];
+
   return (
     <Context.Provider
       value={{
@@ -139,6 +171,7 @@ export function YatraProvider({ children }: { children: ReactNode }) {
     </Context.Provider>
   );
 }
+
 export function useYatra() {
   const context = useContext(Context);
   if (!context) throw new Error("Missing app context");

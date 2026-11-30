@@ -22,7 +22,7 @@ import {
 import { toast } from "sonner";
 import { useYatra } from "../store";
 import { api, money } from "../lib/utils";
-import { loadScript } from "../lib/browser";
+import { loadScript, type LeafletMapInstance } from "../lib/browser";
 import type { Item, Provenance } from "../lib/types";
 import {
   PageTitle,
@@ -60,19 +60,43 @@ function decodePolyline(str: string) {
   }
   return output;
 }
+type MapRouteData = {
+  data: {
+    polyline?: { encodedPolyline?: string };
+    points?: { lat: number; lng: number }[];
+    distance?: number;
+    duration?: number;
+  };
+  source: Provenance;
+};
+
 /** Renders the MapPage view. */
 export default function MapPage() {
   const params = useSearchParams();
   const { state, trip: active, mutate } = useYatra();
   const trip =
     state?.trips.find((t) => t.id === params.get("tripId")) || active;
-  const [day, setDay] = useState(params.get("day") || "1");
-  const [step, setStep] = useState(0);
-  useEffect(() => setDay(params.get("day") || "1"), [params]);
-  const [tab, setTab] = useState("Route");
-  const [route, setRoute] = useState<{ data: any; source: Provenance } | null>(
-    null,
+  const paramDay = params.get("day") || "1";
+  const [dayState, setDayState] = useState<{ paramDay: string; value: string }>(
+    { paramDay, value: paramDay },
   );
+  const day = dayState.paramDay === paramDay ? dayState.value : paramDay;
+  const setDay = (value: string) => setDayState({ paramDay, value });
+  const routeKey = `${trip?.id ?? ""}:${day}`;
+  const [stepState, setStepState] = useState<{ key: string; value: number }>({
+    key: routeKey,
+    value: 0,
+  });
+  const step = stepState.key === routeKey ? stepState.value : 0;
+  const setStep = (updater: number | ((prev: number) => number)) =>
+    setStepState((prev) => {
+      const currentVal = prev.key === routeKey ? prev.value : 0;
+      const nextVal =
+        typeof updater === "function" ? updater(currentVal) : updater;
+      return { key: routeKey, value: nextVal };
+    });
+  const [tab, setTab] = useState("Route");
+  const [route, setRoute] = useState<MapRouteData | null>(null);
   const [error, setError] = useState("");
   const [clear, setClear] = useState(false);
   const [position, setPosition] = useState<{ lat: number; lng: number } | null>(
@@ -84,16 +108,23 @@ export default function MapPage() {
   const items = current?.items || [];
   const item = items[Math.min(step, items.length - 1)];
   useEffect(() => {
-    setStep(0);
-    if (trip)
-      api<any>("map?tripId=" + trip.id + "&day=" + day)
-        .then(setRoute)
-        .catch((e) => setError(e.message));
+    if (!trip) return;
+    let activeReq = true;
+    api<MapRouteData>("map?tripId=" + trip.id + "&day=" + day)
+      .then((res) => {
+        if (activeReq) setRoute(res);
+      })
+      .catch((e) => {
+        if (activeReq) setError((e as Error).message);
+      });
+    return () => {
+      activeReq = false;
+    };
   }, [trip?.id, trip?.version, day]);
   useEffect(() => {
     if (!ref.current || !items.length) return;
     let cancelled = false;
-    let map: any;
+    let map: LeafletMapInstance | { fitBounds?: unknown; remove?: () => void } | undefined;
     const build = async () => {
       try {
         const config = await api<{ googleMapsKey: string }>("config");
@@ -110,36 +141,37 @@ export default function MapPage() {
               "https://maps.googleapis.com/maps/api/js?key=" +
                 encodeURIComponent(config.googleMapsKey),
             );
-            if (cancelled || !ref.current) return;
-            map = new window.google.maps.Map(ref.current, {
+            if (cancelled || !ref.current || !window.google) return;
+            const googleMaps = window.google.maps;
+            const gmap = new googleMaps.Map(ref.current, {
               center: points[0],
               zoom: 12,
               mapTypeControl: false,
               streetViewControl: false,
             });
-            const bounds = new window.google.maps.LatLngBounds();
+            const bounds = new googleMaps.LatLngBounds();
             points.forEach((p, i) => {
-              new window.google.maps.Marker({
+              new googleMaps.Marker({
                 position: { lat: p.lat, lng: p.lng },
-                map,
+                map: gmap,
                 title: p.title,
                 label: String(i + 1),
               });
               bounds.extend({ lat: p.lat, lng: p.lng });
             });
-            new window.google.maps.Polyline({
+            new googleMaps.Polyline({
               path: line,
               strokeColor: "#5B4CF0",
               strokeWeight: 4,
-              map,
+              map: gmap,
             });
             if (position)
-              new window.google.maps.Marker({
+              new googleMaps.Marker({
                 position,
-                map,
+                map: gmap,
                 title: "Your location",
               });
-            map.fitBounds(bounds);
+            gmap.fitBounds(bounds);
             return;
           } catch {}
         }
@@ -151,12 +183,13 @@ export default function MapPage() {
           document.head.appendChild(css);
         }
         await loadScript("/vendor/leaflet.js");
-        if (cancelled || !ref.current) return;
+        if (cancelled || !ref.current || !window.L) return;
         const L = window.L;
-        map = L.map(ref.current, { scrollWheelZoom: false }).setView(
+        const lmap = L.map(ref.current, { scrollWheelZoom: false }).setView(
           [points[0].lat, points[0].lng],
           12,
         );
+        map = lmap;
         const tiles = L.tileLayer(
           "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
           {
@@ -174,7 +207,7 @@ export default function MapPage() {
             );
           }
         });
-        tiles.addTo(map);
+        tiles.addTo(lmap);
         points.forEach((p, i) => {
           const marker = L.marker([p.lat, p.lng], {
             icon: L.divIcon({
@@ -183,7 +216,7 @@ export default function MapPage() {
               iconSize: [28, 28],
               iconAnchor: [14, 14],
             }),
-          }).addTo(map);
+          }).addTo(lmap);
           const label = document.createElement("span");
           label.textContent = p.title;
           marker.bindPopup(label);
@@ -192,13 +225,13 @@ export default function MapPage() {
           );
         });
         L.polyline(
-          line.map((p: any) => [p.lat, p.lng]),
+          line.map((p) => [p.lat, p.lng]),
           {
             color: "#7160d4",
             weight: 4,
             dashArray: route?.source.status === "live" ? undefined : "7 8",
           },
-        ).addTo(map);
+        ).addTo(lmap);
         if (position)
           L.circleMarker([position.lat, position.lng], {
             radius: 8,
@@ -206,14 +239,14 @@ export default function MapPage() {
             weight: 3,
             fillColor: "#3B82F6",
             fillOpacity: 1,
-          }).addTo(map);
+          }).addTo(lmap);
         if (points.length > 1)
-          map.fitBounds(
+          lmap.fitBounds(
             points.map((p) => [p.lat, p.lng]),
             { padding: [40, 40] },
           );
         setTimeout(() => {
-          if (!cancelled) map.invalidateSize();
+          if (!cancelled) lmap.invalidateSize();
         }, 250);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
@@ -222,7 +255,8 @@ export default function MapPage() {
     void build();
     return () => {
       cancelled = true;
-      if (map?.remove) map.remove();
+      if (map && "remove" in map && typeof map.remove === "function")
+        map.remove();
     };
   }, [trip?.id, trip?.version, day, route, position]);
   if (!trip || !current || !items.length)

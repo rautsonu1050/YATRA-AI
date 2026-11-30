@@ -8,11 +8,11 @@
   "scripts": {
     "install:ci": "bash scripts/install-ci.sh",
     "dev": "vite",
-    "build": "bash scripts/build-verified.sh",
-    "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
+    "build": "node scripts/run.mjs build",
+    "start": "vinext start",
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
-    "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate",
+    "lint": "node scripts/run.mjs lint",
+    "db:generate": "node scripts/run.mjs db:generate",
     "predev": "node scripts/prepare-local.mjs",
     "db:local": "node scripts/prepare-local.mjs",
     "typecheck": "tsc --noEmit"

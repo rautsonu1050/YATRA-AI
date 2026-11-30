@@ -43,34 +43,53 @@ import {
   Meter,
   Modal,
 } from "../components/shared";
+type VisionResult =
+  | {
+      available: false;
+      source: Provenance;
+      description: string;
+    }
+  | {
+      available: true;
+      source: Provenance;
+      name: string;
+      confidence: string;
+      category: string;
+      description: string;
+      era: string;
+      price: string;
+      tip: string;
+    };
+
 /** Renders the AudioGuide view. */
 export default function AudioGuide() {
-  const { catalog, city, mutate } = useYatra();
+  const { catalog, mutate } = useYatra();
   const params = useSearchParams();
-  const [place, setPlace] = useState<Place | null>(null);
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [tab, setTab] = useState("Story");
-  const [language, setLanguage] = useState("English");
-  const [story, setStory] = useState("");
-  const [position, setPosition] = useState(0);
+  const [storyState, setStoryState] = useState<{
+    placeId: string;
+    language: string;
+    story: string;
+  } | null>(null);
+  const [positionState, setPositionState] = useState<{
+    placeId: string;
+    position: number;
+  }>({ placeId: "", position: 0 });
   const [playing, setPlaying] = useState(false);
-  const [choice, setChoice] = useState("");
-  const [awarded, setAwarded] = useState(false);
+  const [choiceState, setChoiceState] = useState<{
+    placeId: string;
+    choice: string;
+  }>({ placeId: "", choice: "" });
+  const [awardedPlaceId, setAwardedPlaceId] = useState<string | null>(null);
   const utterance = useRef<SpeechSynthesisUtterance | null>(null);
-  const initialized = useRef(false);
-  useEffect(() => {
-    const selected =
-      catalog.places.find((p) => p.id === params.get("placeId")) ||
-      catalog.places[0];
-    if (selected) {
-      setPlace(selected);
-      setStory(selected.overview + " " + selected.description);
-      setPosition(0);
-      setPlaying(false);
-      setChoice("");
-      setAwarded(false);
-      setLanguage("English");
-    }
-  }, [catalog, params]);
+
+  const paramPlaceId = params.get("placeId");
+  const place =
+    catalog.places.find((p) => p.id === (selectedPlaceId || paramPlaceId)) ||
+    catalog.places[0] ||
+    null;
+
   useEffect(
     () => () => {
       if ("speechSynthesis" in window) speechSynthesis.cancel();
@@ -79,14 +98,21 @@ export default function AudioGuide() {
   );
   useEffect(() => {
     if (!place) return;
+    let active = true;
+    const targetId = place.id;
     api<{ position: number; language: string } | null>(
-      "audio/progress?placeId=" + place.id,
+      "audio/progress?placeId=" + targetId,
     )
-      .then((p) => {
-        if (p) setPosition(p.position);
+      .then((prog) => {
+        if (active && prog)
+          setPositionState({ placeId: targetId, position: prog.position });
       })
       .catch(() => {});
-  }, [place?.id]);
+    return () => {
+      active = false;
+    };
+  }, [place]);
+
   if (!place)
     return (
       <Empty
@@ -97,6 +123,20 @@ export default function AudioGuide() {
       />
     );
   const p = place;
+  const language =
+    storyState?.placeId === p.id ? storyState.language : "English";
+  const story =
+    storyState?.placeId === p.id
+      ? storyState.story
+      : p.overview + " " + p.description;
+  const position = positionState.placeId === p.id ? positionState.position : 0;
+  const choice = choiceState.placeId === p.id ? choiceState.choice : "";
+  const awarded = awardedPlaceId === p.id;
+  const setPosition = (pos: number) =>
+    setPositionState({ placeId: p.id, position: pos });
+  const setChoice = (value: string) =>
+    setChoiceState({ placeId: p.id, choice: value });
+
   const play = (at = position) => {
     if (!("speechSynthesis" in window)) {
       toast.error(
@@ -141,8 +181,11 @@ export default function AudioGuide() {
   const changeLanguage = async (lang: string) => {
     pause();
     if (lang === "English") {
-      setLanguage(lang);
-      setStory(p.overview + " " + p.description);
+      setStoryState({
+        placeId: p.id,
+        language: lang,
+        story: p.overview + " " + p.description,
+      });
       setPosition(0);
       return;
     }
@@ -151,8 +194,7 @@ export default function AudioGuide() {
         placeId: p.id,
         language: lang,
       });
-      setLanguage(lang);
-      setStory(r.story);
+      setStoryState({ placeId: p.id, language: lang, story: r.story });
       setPosition(0);
     } catch (e) {
       toast.error((e as Error).message);
@@ -169,7 +211,7 @@ export default function AudioGuide() {
         { placeId: p.id, method: "Trivia", answer: choice },
         "Heritage stamp unlocked",
       );
-      setAwarded(true);
+      setAwardedPlaceId(p.id);
     } catch {}
   };
   const options = Array.from(
@@ -232,19 +274,11 @@ export default function AudioGuide() {
               value={p.id}
               onChange={(v) => {
                 pause();
-                const found = catalog.places.find((x) => x.id === v);
-                if (found) {
-                  setPlace(found);
-                  setStory(found.overview + " " + found.description);
-                  setPosition(0);
-                  setChoice("");
-                  setLanguage("English");
-                  setAwarded(false);
-                }
+                setSelectedPlaceId(v);
               }}
-              options={catalog.places.map((p) => ({
-                label: p.name,
-                value: p.id,
+              options={catalog.places.map((item) => ({
+                label: item.name,
+                value: item.id,
               }))}
             />
             <SelectField
@@ -522,7 +556,7 @@ export function Vision() {
   const [image, setImage] = useState("");
   const [camera, setCamera] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<VisionResult | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const stop = () => {
@@ -593,7 +627,7 @@ export function Vision() {
   const analyze = async () => {
     setBusy(true);
     try {
-      setResult(await api("vision", { mode, image }));
+      setResult(await api<VisionResult>("vision", { mode, image }));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {

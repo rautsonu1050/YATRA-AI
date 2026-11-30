@@ -11,6 +11,7 @@ import type {
   Item,
 } from "../lib/types";
 import { distance } from "../lib/utils";
+
 export interface ProviderResult<T> {
   data: T;
   source: Provenance;
@@ -43,22 +44,33 @@ export interface HotelProvider {
   search(city: string): ReturnType<typeof getCatalog>["stays"];
 }
 export interface PaymentProvider {
-  create(amount: number, receipt: string): Promise<Record<string, any>>;
+  create(
+    amount: number,
+    receipt: string,
+  ): Promise<{ id: string; [key: string]: unknown }>;
   verify(
     orderId: string,
     paymentId: string,
     signature: string,
-  ): Promise<Record<string, any>>;
+  ): Promise<{
+    order_id?: string;
+    amount?: number;
+    currency?: string;
+    status?: string;
+    [key: string]: unknown;
+  }>;
 }
-export async function fetchJson(
+
+export async function fetchJson<T = Record<string, unknown>>(
   url: string,
   init: RequestInit = {},
   timeout = 12000,
-): Promise<any> {
+): Promise<T> {
   const r = await fetch(url, { ...init, signal: AbortSignal.timeout(timeout) });
   if (!r.ok) throw new Error(`Provider returned HTTP ${r.status}.`);
-  return r.json();
+  return (await r.json()) as T;
 }
+
 export async function cached<T>(
   key: string,
   ttl: number,
@@ -71,16 +83,16 @@ export async function cached<T>(
     key,
   );
   if (old && old.expires > Date.now()) {
-    const v = JSON.parse(old.data);
+    const v = JSON.parse(old.data) as ProviderResult<T>;
     return { data: v.data, source: { ...v.source, status: "cached" } };
   }
   try {
     const data = await task();
-    const result = {
+    const result: ProviderResult<T> = {
       data,
       source: {
         provider,
-        status: "live" as const,
+        status: "live",
         retrievedAt: new Date().toISOString(),
       },
     };
@@ -93,7 +105,7 @@ export async function cached<T>(
     return result;
   } catch {
     if (old) {
-      const v = JSON.parse(old.data);
+      const v = JSON.parse(old.data) as ProviderResult<T>;
       return {
         data: v.data,
         source: {
@@ -112,6 +124,27 @@ export async function cached<T>(
     };
   }
 }
+
+interface OpenMeteoResponse {
+  current?: {
+    time: string;
+    temperature_2m: number;
+    weather_code: number;
+    wind_speed_10m: number;
+  };
+  hourly?: {
+    time: string[];
+    temperature_2m: number[];
+    precipitation_probability: number[];
+  };
+}
+
+interface OpenMeteoAirQualityResponse {
+  current?: {
+    us_aqi?: number;
+  };
+}
+
 export async function weather(city: string): Promise<Weather> {
   const c = cities.find((c) => c.name === city);
   if (!c) throw new Error("Choose a supported destination.");
@@ -120,7 +153,7 @@ export async function weather(city: string): Promise<Weather> {
     15 * 60000,
     "Open-Meteo",
     async () => {
-      const d = await fetchJson(
+      const d = await fetchJson<OpenMeteoResponse>(
         `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lng}&current=temperature_2m,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability&forecast_days=2&timezone=Asia%2FKolkata`,
       );
       if (!d.current || !d.hourly) throw new Error("Incomplete weather data");
@@ -131,12 +164,12 @@ export async function weather(city: string): Promise<Weather> {
         .slice(i, i + 8)
         .map((t: string, j: number) => ({
           time: t.slice(11, 16),
-          temp: Math.round(d.hourly.temperature_2m[i + j]),
-          rain: d.hourly.precipitation_probability[i + j],
+          temp: Math.round(d.hourly!.temperature_2m[i + j]),
+          rain: d.hourly!.precipitation_probability[i + j],
         }));
       let aqi: number | null = null;
       try {
-        const a = await fetchJson(
+        const a = await fetchJson<OpenMeteoAirQualityResponse>(
           `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${c.lat}&longitude=${c.lng}&current=us_aqi`,
           {},
           5000,
@@ -180,18 +213,27 @@ export async function weather(city: string): Promise<Weather> {
   );
   return { ...r.data, source: r.source };
 }
+
+interface ExchangeRateResponse {
+  result?: string;
+  rates?: Record<string, number>;
+  time_last_update_utc?: string;
+}
+
 export async function currency() {
   return cached(
     "currency:INR",
     24 * 3600000,
     "ExchangeRate-API",
     async () => {
-      const d = await fetchJson("https://open.er-api.com/v6/latest/INR");
+      const d = await fetchJson<ExchangeRateResponse>(
+        "https://open.er-api.com/v6/latest/INR",
+      );
       if (d.result !== "success" || !d.rates?.USD)
         throw new Error("Invalid exchange rates");
       return {
-        rates: d.rates as Record<string, number>,
-        updated: d.time_last_update_utc as string,
+        rates: d.rates,
+        updated: d.time_last_update_utc || new Date().toUTCString(),
       };
     },
     () => ({
@@ -210,6 +252,15 @@ export async function currency() {
     }),
   );
 }
+
+interface GeminiResponse {
+  candidates?: {
+    content?: {
+      parts?: { text?: string; thought?: boolean }[];
+    };
+  }[];
+}
+
 export async function gemini(
   prompt: string,
   schema?: unknown,
@@ -218,7 +269,7 @@ export async function gemini(
   const key = setting("GEMINI_API_KEY");
   if (!key) throw new Error("Gemini is not configured.");
   const model = setting("GEMINI_MODEL") || "gemini-3.8-flash";
-  const d = await fetchJson(
+  const d = await fetchJson<GeminiResponse>(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: "POST",
@@ -254,12 +305,13 @@ export async function gemini(
     25000,
   );
   const text = d.candidates?.[0]?.content?.parts
-    ?.filter((p: { text?: string; thought?: boolean }) => p.text && !p.thought)
-    .map((p: { text: string }) => p.text)
+    ?.filter((p) => Boolean(p.text) && !p.thought)
+    .map((p) => p.text ?? "")
     .join("");
   if (!text) throw new Error("The AI did not return a usable response.");
-  return text as string;
+  return text;
 }
+
 export async function generate(p: Preferences) {
   if (!setting("GEMINI_API_KEY")) return buildTrip(p);
   try {
@@ -303,6 +355,15 @@ export async function generate(p: Preferences) {
     );
   }
 }
+
+interface GoogleRoutesResponse {
+  routes?: {
+    duration?: string;
+    distanceMeters?: number;
+    polyline?: { encodedPolyline?: string };
+  }[];
+}
+
 export async function mapRoute(items: Item[]) {
   if (items.length < 2)
     return {
@@ -319,7 +380,7 @@ export async function mapRoute(items: Item[]) {
       const coords = (x: Item) => ({
         location: { latLng: { latitude: x.lat, longitude: x.lng } },
       });
-      const d = await fetchJson(
+      const d = await fetchJson<GoogleRoutesResponse>(
         "https://routes.googleapis.com/directions/v2:computeRoutes",
         {
           method: "POST",
@@ -362,6 +423,20 @@ export async function mapRoute(items: Item[]) {
     ),
   };
 }
+
+interface AmadeusTokenResponse {
+  access_token: string;
+}
+
+interface AmadeusFlightOffer {
+  validatingAirlineCodes?: string[];
+  itineraries: {
+    duration: string;
+    segments: { departure: { at: string } }[];
+  }[];
+  price: { total: string };
+}
+
 export async function flights(
   origin: string,
   destination: string,
@@ -399,7 +474,7 @@ export async function flights(
     throw new Error(
       "This airport pair is not supported by the sample city mapping.",
     );
-  const token = await fetchJson(
+  const token = await fetchJson<AmadeusTokenResponse>(
     "https://test.api.amadeus.com/v1/security/oauth2/token",
     {
       method: "POST",
@@ -411,12 +486,12 @@ export async function flights(
       }),
     },
   );
-  const d = await fetchJson(
+  const d = await fetchJson<{ data: AmadeusFlightOffer[] }>(
     `https://test.api.amadeus.com/v2/shopping/flight-offers?originLocationCode=${codes[origin]}&destinationLocationCode=${codes[destination]}&departureDate=${date}&adults=${travelers}&currencyCode=INR&max=5`,
     { headers: { Authorization: "Bearer " + token.access_token } },
   );
   return {
-    data: d.data.map((x: any) => ({
+    data: d.data.map((x) => ({
       carrier: x.validatingAirlineCodes?.join(", "),
       origin,
       destination,
@@ -434,6 +509,7 @@ export async function flights(
     },
   };
 }
+
 export async function trains(
   origin: string,
   destination: string,
@@ -441,7 +517,7 @@ export async function trains(
 ): Promise<ProviderResult<unknown[]>> {
   const url = setting("RAIL_PROVIDER_URL");
   if (url) {
-    const d = await fetchJson(
+    const d = await fetchJson<{ trains: unknown }>(
       url + "?" + new URLSearchParams({ origin, destination, date }),
       { headers: { Authorization: "Bearer " + setting("RAIL_PROVIDER_KEY") } },
     );
@@ -480,27 +556,32 @@ export async function trains(
     ),
   };
 }
+
 export const hotels: HotelProvider = {
   search: (city) => getCatalog(city).stays,
 };
+
 export const paymentProvider: PaymentProvider = {
   async create(amount, receipt) {
     const key = setting("RAZORPAY_KEY_ID"),
       secret = setting("RAZORPAY_KEY_SECRET");
     if (!key.startsWith("rzp_test_") || !secret)
       throw new Error("Configure Razorpay test keys to use sandbox checkout.");
-    return fetchJson("https://api.razorpay.com/v1/orders", {
-      method: "POST",
-      headers: {
-        Authorization: "Basic " + btoa(key + ":" + secret),
-        "Content-Type": "application/json",
+    return fetchJson<{ id: string; [key: string]: unknown }>(
+      "https://api.razorpay.com/v1/orders",
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Basic " + btoa(key + ":" + secret),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          amount: Math.round(amount * 100),
+          currency: "INR",
+          receipt,
+        }),
       },
-      body: JSON.stringify({
-        amount: Math.round(amount * 100),
-        currency: "INR",
-        receipt,
-      }),
-    });
+    );
   },
   async verify(orderId, paymentId, signature) {
     if (!/^[a-f0-9]{64}$/i.test(signature))
@@ -538,14 +619,32 @@ export const paymentProvider: PaymentProvider = {
     );
   },
 };
+
 export async function integrations() {
   const start = Date.now();
   await first("SELECT 1 AS ok");
-  const items = [
+  const isRemoteD1 =
+    !!setting("CLOUDFLARE_ACCOUNT_ID") &&
+    !!setting("CLOUDFLARE_D1_DATABASE_ID") &&
+    !!setting("CLOUDFLARE_API_TOKEN");
+  const isLibsql = !!(setting("TURSO_DATABASE_URL") || setting("LIBSQL_URL"));
+  const dbDetails = isRemoteD1
+    ? "Connected via Cloudflare D1 HTTP API"
+    : isLibsql
+      ? "Connected via Turso / libSQL HTTP API"
+      : setting("VERCEL")
+        ? "SQLite active in ephemeral /tmp (configure D1 HTTP or Turso for durable production storage)"
+        : "Persistent data read succeeded";
+  const items: {
+    name: string;
+    status: string;
+    details: string;
+    latency: number | null;
+  }[] = [
     {
       name: "Database",
       status: "Online",
-      details: "Persistent data read succeeded",
+      details: dbDetails,
       latency: Date.now() - start,
     },
     {
@@ -554,6 +653,20 @@ export async function integrations() {
       details: setting("SUPABASE_URL")
         ? "Supabase endpoint configured; sign-in is checked per session"
         : "Isolated demo sessions enabled",
+      latency: null,
+    },
+    {
+      name: "Object storage",
+      status:
+        setting("R2_ACCESS_KEY_ID") && setting("R2_SECRET_ACCESS_KEY")
+          ? "Configured"
+          : setting("VERCEL")
+            ? "Temporary"
+            : "Local / R2",
+      details:
+        setting("R2_ACCESS_KEY_ID") && setting("R2_SECRET_ACCESS_KEY")
+          ? "Cloudflare R2 S3-compatible credentials configured"
+          : "Uses Cloudflare R2 binding on Workers or local storage fallback",
       latency: null,
     },
   ];

@@ -97,7 +97,25 @@ export default function Admin({
     }
   };
   useEffect(() => {
-    void load();
+    let active = true;
+    const req =
+      view === "integrations"
+        ? api<NonNullable<typeof integrations>>("integrations").then((data) => {
+            if (active) setIntegrations(data);
+          })
+        : api<Analytics>("analytics").then((data) => {
+            if (active) setAnalytics(data);
+          });
+    req
+      .then(() => {
+        if (active) setError("");
+      })
+      .catch((e) => {
+        if (active) setError((e as Error).message);
+      });
+    return () => {
+      active = false;
+    };
   }, [view, state?.businesses, state?.trips]);
   const canVerify = state?.role === "admin";
   const filtered = (state?.businesses || []).filter(

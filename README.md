@@ -1,7 +1,6 @@
-<<<<<<< HEAD
 # YATRA AI
 
-A responsive India travel companion continued from the supplied YATRA project. The existing React, TypeScript, Vinext, D1 and R2 architecture is preserved.
+A responsive India travel companion continued from the supplied YATRA project. The existing React, TypeScript, Vinext, D1 and R2 architecture is preserved, with full dual-target deployment support for both Cloudflare Workers and Vercel (via Nitro).
 
 ## Comprehensive Documentation
 
@@ -144,6 +143,21 @@ npm test
 To create a future schema migration, update `db/schema.ts` and run `npm run db:generate` on Linux/WSL. Commit the generated SQL and migration metadata. `npm run db:local` applies pending local migrations. Hosted deployments apply the packaged migrations.
 
 Image sources and licensing notes are in `IMAGE-CREDITS.md` and `public/images/credits.json`.
-=======
-# YATRA-AI
+
+## Deployment
+
+### Vercel (Nitro + Vite + Vinext)
+
+`vercel.json` configures `"framework": null` and `"buildCommand": "DEPLOY_TARGET=vercel NITRO_PRESET=vercel npm run build"`, outputting the Vercel Build Output API v3 bundle to `.vercel/output`.
+
+For durable production persistence on Vercel, configure either:
+- **Cloudflare D1 HTTP API:** `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_D1_DATABASE_ID`, `CLOUDFLARE_API_TOKEN`
+- **Turso / libSQL:** `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
+- **Cloudflare R2 (S3 API, optional for persistent document/offer uploads):** `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT` (or `CLOUDFLARE_ACCOUNT_ID`)
+
+When no remote database is configured, Vercel demo/preview deployments fall back to ephemeral SQLite in `/tmp`.
+
+### Cloudflare Workers
+
+Default `npm run build` compiles the Cloudflare Worker + client bundle into `dist/` using `@cloudflare/vite-plugin` and `.openai/hosting.json` (`DB` D1 binding and `BUCKET` R2 binding).
 

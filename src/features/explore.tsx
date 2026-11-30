@@ -55,14 +55,16 @@ const categories = [
 export default function Explore() {
   const params = useSearchParams();
   const { city, setCity, catalog, state, mutate } = useYatra();
-  const [query, setQuery] = useState(params.get("q") || "");
+  const paramQ = params.get("q") || "";
+  const [queryState, setQueryState] = useState({ paramQ, value: paramQ });
+  const query = queryState.paramQ === paramQ ? queryState.value : paramQ;
+  const setQuery = (value: string) => setQueryState({ paramQ, value });
   const [category, setCategory] = useState(
     params.get("category") || "Attractions",
   );
   const [limit, setLimit] = useState(12);
   useEffect(() => {
     if (params.get("city")) setCity(params.get("city")!);
-    if (params.get("q")) setQuery(params.get("q")!);
   }, [params, setCity]);
   const contains = (x: string) => x.toLowerCase().includes(query.toLowerCase());
   const places = catalog.places.filter(

@@ -32,7 +32,6 @@ import {
   placeById,
   stayById,
   experienceById,
-  cities,
   allPlaces,
 } from "./catalog";
 import {
@@ -61,9 +60,8 @@ import {
   recover,
   incidentTypes,
   demoSource,
-  health,
 } from "./engine";
-import { distance, id, today, minutes } from "../lib/utils";
+import { distance, id, today } from "../lib/utils";
 import type {
   Trip,
   Recovery,
@@ -74,6 +72,7 @@ import type {
   Offer,
   Notice,
   ChatMessage,
+  SavedRoute,
 } from "../lib/types";
 function error(message: string, status = 400): never {
   throw Object.assign(new Error(message), { status });
@@ -256,7 +255,7 @@ async function post(
   path: string,
   request: Request,
   actor: Actor,
-  payload: any,
+  payload: Record<string, unknown>,
 ): Promise<unknown> {
   if (path === "role") {
     const role = z
@@ -513,8 +512,8 @@ async function post(
     const rooms = p.type === "Stay" ? Math.ceil(p.guests / 2) : 0;
     const amount =
       p.type === "Stay"
-        ? (item as any).price * p.nights * rooms
-        : (item as any).price * p.guests;
+        ? item.price * p.nights * rooms
+        : item.price * p.guests;
     const configured =
       setting("RAZORPAY_KEY_ID").startsWith("rzp_test_") &&
       !!setting("RAZORPAY_KEY_SECRET");
@@ -553,8 +552,8 @@ async function post(
     return bookingComplete(
       actor,
       str(payload.orderId),
-      payload.paymentId,
-      payload.signature,
+      typeof payload.paymentId === "string" ? payload.paymentId : undefined,
+      typeof payload.signature === "string" ? payload.signature : undefined,
     );
   if (path === "bookings/cancel") {
     const r = await first<{ data: string }>(
@@ -623,7 +622,7 @@ async function post(
     if (payload.action === "delete")
       await deleteRecord(actor.userId, "route", key);
     else {
-      const list = await records<any>(actor.userId, "route");
+      const list = await records<SavedRoute>(actor.userId, "route");
       const r = list.find((x) => x.id === key);
       if (r)
         await putRecord(actor.userId, "route", key, {
@@ -791,18 +790,20 @@ async function post(
       actor.scope,
     );
     if (!r) error("This offer is no longer available.");
-    await binding().batch([
-      binding()
-        .prepare(
-          "INSERT INTO records (id,user_id,kind,key,data) VALUES (?,?,?,?,?) ON CONFLICT(user_id,kind,key) DO NOTHING",
-        )
-        .bind(id(), actor.userId, "offer_interest", offerId, "true"),
-      binding()
-        .prepare(
-          "UPDATE business_offers SET data=json_set(data,'$.clicks',json_extract(data,'$.clicks')+1) WHERE id=? AND changes()=1",
-        )
-        .bind(offerId),
-    ]);
+    const inserted = await first<{ id: string }>(
+      "INSERT INTO records (id,user_id,kind,key,data) VALUES (?,?,?,?,?) ON CONFLICT(user_id,kind,key) DO NOTHING RETURNING id",
+      id(),
+      actor.userId,
+      "offer_interest",
+      offerId,
+      "true",
+    );
+    if (inserted) {
+      await run(
+        "UPDATE business_offers SET data=json_set(data,'$.clicks',COALESCE(json_extract(data,'$.clicks'),0)+1) WHERE id=?",
+        offerId,
+      );
+    }
     return { ok: true };
   }
   if (path === "assistant") {
@@ -906,15 +907,23 @@ async function post(
             required: ["text", "action"],
           }
         );
-        const result = JSON.parse(resultText);
+        const result = z
+          .object({ text: z.string(), action: z.string().optional() })
+          .parse(JSON.parse(resultText));
         text = result.text;
-        action = result.action;
+        if (
+          result.action &&
+          result.action.startsWith("/") &&
+          !result.action.startsWith("//")
+        ) {
+          action = result.action;
+        }
         source = {
           provider: "Gemini",
           status: "live",
           retrievedAt: new Date().toISOString(),
         };
-      } catch (e) {
+      } catch {
         source = demoSource(
           "Gemini unavailable or failed to generate action. A rules-based response is shown.",
         );
@@ -1062,8 +1071,11 @@ export async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/api\//, "").replace(/\/$/, "");
     if (path === "auth" && request.method === "POST") {
-      const data = await authenticate(request, await request.json());
-      const { cookie, ...rest } = data as any;
+      const data = await authenticate(
+        request,
+        (await request.json()) as Record<string, unknown>,
+      );
+      const { cookie, ...rest } = data;
       return Response.json(rest, {
         headers: cookie ? { "Set-Cookie": cookie } : undefined,
       });
@@ -1154,10 +1166,37 @@ export async function handle(request: Request): Promise<Response> {
         };
       } else if (path === "audio/progress")
         data =
-          (await records(a.userId, "audio")).find(
-            (x: any) => x.placeId === url.searchParams.get("placeId"),
-          ) || null;
-      else if (path === "uploads/document") {
+          (
+            await records<{
+              placeId: string;
+              position: number;
+              language: string;
+            }>(a.userId, "audio")
+          ).find((x) => x.placeId === url.searchParams.get("placeId")) || null;
+      else if (path === "uploads/offer-image") {
+        const key = url.searchParams.get("key") || "";
+        const offerPath =
+          "/api/uploads/offer-image?key=" + encodeURIComponent(key);
+        const scopedOffers = await rows<{ data: string }>(
+          "SELECT data FROM business_offers WHERE scope = ?",
+          a.scope,
+        );
+        const permitted = scopedOffers.some((row) => {
+          const o = JSON.parse(row.data) as Offer;
+          return (o.image === key || o.image === offerPath) && o.active;
+        });
+        if (!permitted && !key.startsWith(a.userId + "/"))
+          error("Access denied", 403);
+        const file = await env.BUCKET?.get(key);
+        if (!file) error("Image not found", 404);
+        return new Response(file.body, {
+          headers: {
+            "Content-Type":
+              file.httpMetadata?.contentType || "application/octet-stream",
+            "Cache-Control": "private, max-age=300",
+          },
+        });
+      } else if (path === "uploads/document") {
         requireRole(a, ["business", "admin"]);
         const key = url.searchParams.get("key") || "";
         if (!key.startsWith(a.userId + "/")) {
@@ -1169,7 +1208,7 @@ export async function handle(request: Request): Promise<Response> {
           if (!permitted.some((x) => JSON.parse(x.data).document === key))
             error("Access denied", 403);
         }
-        const file = await (env as any).BUCKET?.get(key);
+        const file = await env.BUCKET?.get(key);
         if (!file) error("Document not found", 404);
         return new Response(file.body, {
           headers: {
@@ -1188,20 +1227,26 @@ export async function handle(request: Request): Promise<Response> {
         if (
           !(file instanceof File) ||
           file.size > 5 * 1024 * 1024 ||
-          !["image/jpeg", "image/png", "application/pdf"].includes(file.type)
+          !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(
+            file.type,
+          )
         )
-          error("Choose a PDF, PNG or JPG up to 5 MB.");
+          error("Choose a PDF, PNG, JPG or WebP up to 5 MB.");
         const key = a.userId + "/" + id();
-        if (!(env as any).BUCKET)
-          error("Document storage is unavailable.", 503);
-        await (env as any).BUCKET.put(key, await file.arrayBuffer(), {
+        if (!env.BUCKET) error("Document storage is unavailable.", 503);
+        await env.BUCKET.put(key, await file.arrayBuffer(), {
           httpMetadata: { contentType: file.type },
         });
         data = { key };
       } else {
         if (Number(request.headers.get("content-length") || 0) > 6500000)
           error("Request is too large.", 413);
-        data = await post(path, request, a, await request.json());
+        data = await post(
+          path,
+          request,
+          a,
+          (await request.json()) as Record<string, unknown>,
+        );
       }
     } else error("Method not allowed", 405);
     return Response.json(data, {

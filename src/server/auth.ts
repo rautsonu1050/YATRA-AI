@@ -1,5 +1,6 @@
 import type { Role, Profile } from "../lib/types";
 import { first, run, setting, rateLimit } from "./db";
+
 export type Actor = {
   userId: string;
   role: Role;
@@ -7,6 +8,19 @@ export type Actor = {
   scope: string;
   cookie?: string;
 };
+
+type AuthFetchPayload = {
+  msg?: string;
+  error_description?: string;
+  message?: string;
+  access_token?: string;
+  id?: string;
+  email?: string;
+  user_metadata?: {
+    full_name?: string;
+  };
+};
+
 const cookieValue = (req: Request, key: string) =>
   req.headers
     .get("cookie")
@@ -14,8 +28,30 @@ const cookieValue = (req: Request, key: string) =>
     .map((s) => s.trim())
     .find((s) => s.startsWith(key + "="))
     ?.slice(key.length + 1);
+
+function requestOrigin(req: Request): string {
+  const url = new URL(req.url);
+  const forwardedHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const forwardedProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  if (forwardedHost) {
+    const proto = forwardedProto || url.protocol.replace(/:$/, "");
+    return `${proto}://${forwardedHost}`;
+  }
+  return url.origin;
+}
+
+function clientIp(req: Request): string {
+  return (
+    req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-real-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "local"
+  );
+}
+
 export const cookie = (req: Request, value: string, age = 2592000) =>
-  `yatra_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(req.url).protocol === "https:" ? "; Secure" : ""}`;
+  `yatra_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${requestOrigin(req).startsWith("https:") ? "; Secure" : ""}`;
+
 export async function digest(value: string) {
   return Array.from(
     new Uint8Array(
@@ -25,6 +61,7 @@ export async function digest(value: string) {
     .map((x) => x.toString(16).padStart(2, "0"))
     .join("");
 }
+
 const initialProfile = (
   name = "Rahul Sharma",
   email = "rahul@example.com",
@@ -42,6 +79,7 @@ const initialProfile = (
   emergencyContact: "",
   notifications: false,
 });
+
 export async function newSession(
   req: Request,
   userId: string,
@@ -83,6 +121,7 @@ export async function newSession(
     cookie: cookie(req, token, demo || remember ? 2592000 : 86400),
   };
 }
+
 export async function actor(req: Request): Promise<Actor> {
   const token = cookieValue(req, "yatra_session");
   if (token) {
@@ -110,12 +149,14 @@ export async function actor(req: Request): Promise<Actor> {
   const res = await newSession(req, userId, true, "traveler");
   return { ...res.actor, cookie: res.cookie };
 }
+
 export function requireRole(a: Actor, roles: Role[]) {
   if (!roles.includes(a.role))
     throw Object.assign(new Error("You do not have access to this action."), {
       status: 403,
     });
 }
+
 export async function switchRole(req: Request, a: Actor, role: Role) {
   if (!a.demo || setting("DEMO_MODE") === "false")
     throw Object.assign(
@@ -132,10 +173,13 @@ export async function switchRole(req: Request, a: Actor, role: Role) {
     );
   else throw new Error("Reload the page before changing demo roles.");
 }
+
 export function checkOrigin(req: Request) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     const origin = req.headers.get("origin");
-    if (origin && origin !== new URL(req.url).origin)
+    const expected = requestOrigin(req);
+    const urlOrigin = new URL(req.url).origin;
+    if (origin && origin !== expected && origin !== urlOrigin)
       throw Object.assign(new Error("This request is not permitted."), {
         status: 403,
       });
@@ -148,12 +192,13 @@ export function checkOrigin(req: Request) {
       });
   }
 }
+
 async function authFetch(
   path: string,
   body?: unknown,
   token?: string,
   method?: string,
-) {
+): Promise<AuthFetchPayload> {
   const url = setting("SUPABASE_URL"),
     key = setting("SUPABASE_ANON_KEY");
   if (!url || !key)
@@ -173,7 +218,7 @@ async function authFetch(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(15000),
   });
-  const data = (await r.json()) as Record<string, any>;
+  const data = (await r.json()) as AuthFetchPayload;
   if (!r.ok)
     throw new Error(
       data.msg ||
@@ -183,17 +228,16 @@ async function authFetch(
     );
   return data;
 }
-export async function authenticate(req: Request, b: Record<string, any>) {
-  await rateLimit(
-    "auth:" + (req.headers.get("cf-connecting-ip") || "local"),
-    10,
-  );
+
+export async function authenticate(req: Request, b: Record<string, unknown>) {
+  await rateLimit("auth:" + clientIp(req), 10);
   if (b.action === "logout") {
     const token = cookieValue(req, "yatra_session");
     if (token)
       await run("DELETE FROM sessions WHERE id = ?", await digest(token));
     return { ok: true, cookie: cookie(req, "", 0) };
   }
+  const baseOrigin = requestOrigin(req);
   if (b.action === "google") {
     const verifier = crypto.randomUUID() + crypto.randomUUID();
     const bytes = new Uint8Array(
@@ -209,11 +253,11 @@ export async function authenticate(req: Request, b: Record<string, any>) {
       url:
         setting("SUPABASE_URL") +
         "/auth/v1/authorize?provider=google&redirect_to=" +
-        encodeURIComponent(new URL("/auth-return", req.url).toString()) +
+        encodeURIComponent(new URL("/auth-return", baseOrigin).toString()) +
         "&code_challenge=" +
         challenge +
         "&code_challenge_method=s256",
-      cookie: `yatra_pkce=${verifier}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${new URL(req.url).protocol === "https:" ? "; Secure" : ""}`,
+      cookie: `yatra_pkce=${verifier}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${baseOrigin.startsWith("https:") ? "; Secure" : ""}`,
     };
   }
   if (b.action === "reset") {
@@ -233,10 +277,11 @@ export async function authenticate(req: Request, b: Record<string, any>) {
       throw new Error("Enter a valid email address.");
     await authFetch("recover", {
       email: b.email,
-      redirect_to: new URL("/auth-return?recovery=1", req.url).toString(),
+      redirect_to: new URL("/auth-return?recovery=1", baseOrigin).toString(),
     });
     return { message: "If this account exists, a reset link has been sent." };
   }
+  let token = b.token;
   if (b.action === "register") {
     if (
       typeof b.name !== "string" ||
@@ -252,15 +297,17 @@ export async function authenticate(req: Request, b: Record<string, any>) {
     const d = await authFetch("signup", {
       email: b.email,
       password: b.password,
-      data: { full_name: b.name, phone: b.phone || "" },
+      data: {
+        full_name: b.name,
+        phone: typeof b.phone === "string" ? b.phone : "",
+      },
     });
     if (!d.access_token)
       return {
         message: "Check your email to confirm your account, then sign in.",
       };
-    b.token = d.access_token;
+    token = d.access_token;
   }
-  let token = b.token;
   if (b.action === "login") {
     if (typeof b.email !== "string" || typeof b.password !== "string")
       throw new Error("Enter email and password.");

@@ -291,6 +291,7 @@ export default function BusinessPage({
         </>
       )}
       <OfferModal
+        key={`${editing?.id ?? "new"}-${business?.id ?? "none"}-${modal ? "1" : "0"}`}
         open={modal}
         onClose={() => setModal(false)}
         business={business}
@@ -311,48 +312,25 @@ function OfferModal({
   existing: Offer | null;
 }) {
   const { mutate } = useYatra();
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [discount, setDiscount] = useState(20);
-  const [price, setPrice] = useState(100);
-  const [food, setFood] = useState("");
-  const [location, setLocation] = useState("");
-  const [lat, setLat] = useState(0);
-  const [lng, setLng] = useState(0);
-  const [timeWindow, setTimeWindow] = useState("12:00 - 15:00");
-  const [target, setTarget] = useState("Travelers within 2 km");
+  const defaultCity = business?.city
+    ? cities.find((x) => x.name.toLowerCase() === business.city.toLowerCase())
+    : undefined;
+  const [title, setTitle] = useState(existing?.title || "");
+  const [description, setDescription] = useState(existing?.description || "");
+  const [discount, setDiscount] = useState(existing?.discount || 20);
+  const [price, setPrice] = useState(existing?.price || 100);
+  const [food, setFood] = useState(existing?.food || "");
+  const [location, setLocation] = useState(existing?.location || "");
+  const [lat, setLat] = useState(existing ? existing.lat : (defaultCity?.lat ?? 0));
+  const [lng, setLng] = useState(existing ? existing.lng : (defaultCity?.lng ?? 0));
+  const [timeWindow, setTimeWindow] = useState(
+    existing?.timeWindow || "12:00 - 15:00",
+  );
+  const [target, setTarget] = useState(
+    existing?.target || "Travelers within 2 km",
+  );
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setTitle(existing?.title || "");
-    setDescription(existing?.description || "");
-    setDiscount(existing?.discount || 20);
-    setPrice(existing?.price || 100);
-    setFood(existing?.food || "");
-    
-    // Auto-fill coordinates for new offers based on business city
-    if (existing) {
-      setLocation(existing.location);
-      setLat(existing.lat);
-      setLng(existing.lng);
-    } else {
-      setLocation("");
-      if (business?.city) {
-        const c = cities.find((x) => x.name.toLowerCase() === business.city.toLowerCase());
-        if (c) {
-          setLat(c.lat);
-          setLng(c.lng);
-        } else {
-          setLat(0);
-          setLng(0);
-        }
-      }
-    }
-    
-    setTimeWindow(existing?.timeWindow || "12:00 - 15:00");
-    setTarget(existing?.target || "Travelers within 2 km");
-    setFile(null);
-  }, [existing, open, business?.city]);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!business) return;
@@ -363,9 +341,10 @@ function OfferModal({
         const data = new FormData();
         data.append("file", file);
         const r = await fetch("/api/uploads", { method: "POST", body: data });
-        const result = await r.json();
-        if (!r.ok) throw new Error(result.error);
-        image = result.key;
+        const result = (await r.json()) as { key?: string; error?: string };
+        if (!r.ok || !result.key)
+          throw new Error(result.error || "Upload failed");
+        image = "/api/uploads/offer-image?key=" + encodeURIComponent(result.key);
       }
       await mutate(
         "business/offer",

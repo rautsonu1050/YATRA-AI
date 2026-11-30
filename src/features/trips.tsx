@@ -365,7 +365,11 @@ function TicketIcon({ size }: { size?: number }) {
 }
 function Itinerary({ trip }: { trip: Trip }) {
   const { mutate, weather } = useYatra();
-  const [day, setDay] = useState(1);
+  const [day, setDay] = useState(() => {
+    if (typeof window === "undefined") return 1;
+    const n = Number(new URLSearchParams(window.location.search).get("day"));
+    return n >= 1 && n <= trip.days.length ? n : 1;
+  });
   const [edit, setEdit] = useState<{ action: string; item?: Item } | null>(
     null,
   );
@@ -375,12 +379,16 @@ function Itinerary({ trip }: { trip: Trip }) {
   const [remove, setRemove] = useState<Item | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    const n = Number(new URLSearchParams(window.location.search).get("day"));
-    if (n >= 1 && n <= trip.days.length) setDay(n);
+    let active = true;
     api<Catalog>("catalog?city=" + trip.preferences.destination)
-      .then(setCatalog)
+      .then((res) => {
+        if (active) setCatalog(res);
+      })
       .catch(() => {});
-  }, [trip.id, trip.preferences.destination, trip.days.length]);
+    return () => {
+      active = false;
+    };
+  }, [trip.id, trip.preferences.destination]);
   const current = trip.days.find((d) => d.number === day) || trip.days[0];
   const places =
     catalog?.places.filter(
@@ -701,14 +709,17 @@ function LeafIcon({ size }: { size?: number }) {
   return <ShieldCheck size={size} />;
 }
 function LiveTrip({ trip }: { trip: Trip }) {
-  const { state, mutate, weather } = useYatra();
+  const { state, mutate } = useYatra();
   const [day, setDay] = useState("1");
   const [report, setReport] = useState(false);
   const [issue, setIssue] = useState("Heavy rain");
   const current =
     trip.days.find((d) => d.number === Number(day)) || trip.days[0];
   const next = current.items.find((i) => !i.completed) || current.items[0];
-  const [itemId, setItemId] = useState(next?.id || "");
+  const [selectedItemId, setItemId] = useState(next?.id || "");
+  const itemId = current.items.some((i) => i.id === selectedItemId)
+    ? selectedItemId
+    : next?.id || "";
   const [delay, setDelay] = useState(45);
   const [busy, setBusy] = useState(false);
   const [options, setOptions] = useState<Recovery[]>([]);
@@ -723,15 +734,7 @@ function LiveTrip({ trip }: { trip: Trip }) {
       .filter((x) => x.tripId === trip.id)
       .reduce((n, e) => n + e.amount, 0) || 0;
   useEffect(() => {
-    setItemId(next?.id || "");
-  }, [next?.id, day]);
-  useEffect(() => {
-    if (!watching) return;
-    if (!navigator.geolocation) {
-      setLocation("Location is unavailable.");
-      setWatching(false);
-      return;
-    }
+    if (!watching || !navigator.geolocation) return;
     const w = navigator.geolocation.watchPosition(
       (pos) => {
         setLocation(
@@ -767,7 +770,7 @@ function LiveTrip({ trip }: { trip: Trip }) {
       { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 },
     );
     return () => navigator.geolocation.clearWatch(w);
-  }, [watching, next?.id, mutate]);
+  }, [watching, next, mutate]);
   const preview = async () => {
     setBusy(true);
     try {
@@ -945,7 +948,13 @@ function LiveTrip({ trip }: { trip: Trip }) {
               </div>
               <Button
                 variant="secondary"
-                onClick={() => setWatching((x) => !x)}
+                onClick={() => {
+                  if (!watching && !navigator.geolocation) {
+                    setLocation("Location is unavailable.");
+                    return;
+                  }
+                  setWatching((x) => !x);
+                }}
               >
                 <LocateFixed size={15} />
                 {watching
@@ -1122,7 +1131,11 @@ function LiveTrip({ trip }: { trip: Trip }) {
       <Modal
         open={!!chosen}
         onClose={() => setChosen(null)}
-        title={"Apply " + chosen?.mode.toLowerCase() + " recovery?"}
+        title={
+          chosen
+            ? "Apply " + chosen.mode.toLowerCase() + " recovery?"
+            : "Apply recovery?"
+        }
         description="Review the changes before updating your itinerary."
       >
         {chosen && (

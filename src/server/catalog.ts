@@ -18,7 +18,6 @@ export const experienceById = (id: string) =>
 export function scorePlace(
   p: Place,
   prefs: { interests: string[]; budget: number },
-  near?: { lat: number; lng: number },
 ) {
   const preference = p.interests.filter((i) =>
     prefs.interests.includes(i),

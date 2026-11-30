@@ -32,7 +32,7 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { toast } from "sonner";
 import { useYatra } from "../store";
 import { api, money, today } from "../lib/utils";
-import { loadScript } from "../lib/browser";
+import { loadScript, type RazorpayResponse } from "../lib/browser";
 import type { Stay, Experience, Booking, Expense } from "../lib/types";
 import {
   PageTitle,
@@ -72,25 +72,33 @@ export default function Stays() {
   const [water, setWater] = useState(false);
   const [power, setPower] = useState(false);
   const [fit, setFit] = useState("Any traveler");
-  const [selected, setSelected] = useState<Stay | Experience | null>(null);
-  const [type, setType] = useState<"Stay" | "Experience">("Stay");
+  const [userSelection, setUserSelection] = useState<{
+    paramKey: string;
+    item: Stay | Experience | null;
+    type: "Stay" | "Experience";
+  } | null>(null);
+  const expParam = params.get("experience") || "";
+  const stayParam = params.get("stay") || "";
+  const paramKey = `${expParam}:${stayParam}`;
+  const paramMatch: {
+    item: Stay | Experience | null;
+    type: "Stay" | "Experience";
+  } = (() => {
+    const exp = catalog.experiences.find((e) => e.id === expParam);
+    if (exp) return { item: exp, type: "Experience" };
+    const stay = catalog.stays.find((e) => e.id === stayParam);
+    if (stay) return { item: stay, type: "Stay" };
+    return { item: null, type: "Stay" };
+  })();
+  const activeSelection =
+    userSelection && userSelection.paramKey === paramKey
+      ? userSelection
+      : paramMatch;
+  const selected = activeSelection.item;
+  const type = activeSelection.type;
   useEffect(() => {
     if (params.get("city")) setCity(params.get("city")!);
   }, [params, setCity]);
-  useEffect(() => {
-    const exp = catalog.experiences.find(
-      (e) => e.id === params.get("experience"),
-    );
-    if (exp) {
-      setSelected(exp);
-      setType("Experience");
-    }
-    const stay = catalog.stays.find((e) => e.id === params.get("stay"));
-    if (stay) {
-      setSelected(stay);
-      setType("Stay");
-    }
-  }, [catalog, params]);
   const stays = catalog.stays.filter(
     (s) =>
       (s.name + " " + s.location + " " + s.type)
@@ -191,10 +199,13 @@ export default function Stays() {
                       <small> / room / night</small>
                     </div>
                     <Button
-                      onClick={() => {
-                        setSelected(s);
-                        setType("Stay");
-                      }}
+                      onClick={() =>
+                        setUserSelection({
+                          paramKey,
+                          item: s,
+                          type: "Stay",
+                        })
+                      }
                     >
                       Book stay
                       <ArrowRight size={15} />
@@ -282,9 +293,12 @@ export default function Stays() {
         </aside>
       </div>
       <BookingModal
+        key={selected?.id || "closed"}
         item={selected}
         type={type}
-        onClose={() => setSelected(null)}
+        onClose={() =>
+          setUserSelection({ paramKey, item: null, type: "Stay" })
+        }
       />
     </>
   );
@@ -312,10 +326,6 @@ function BookingModal({
     key?: string;
   } | null>(null);
   const [failure, setFailure] = useState("");
-  useEffect(() => {
-    setOrder(null);
-    setFailure("");
-  }, [item?.id]);
   if (!item) return null;
   const title = "name" in item ? item.name : item.title;
   const price = item.price;
@@ -362,6 +372,8 @@ function BookingModal({
       setOrder(result);
       if (result.payment === "test") {
         await loadScript("https://checkout.razorpay.com/v1/checkout.js");
+        if (!window.Razorpay)
+          throw new Error("Payment checkout failed to load.");
         const checkout = new window.Razorpay({
           key: result.key,
           amount: Math.round(result.amount * 100),
@@ -370,7 +382,7 @@ function BookingModal({
           description: "Test booking: " + title,
           order_id: result.id,
           prefill: { name, email: state?.profile.email },
-          handler: (p: any) => {
+          handler: (p: RazorpayResponse) => {
             void confirmed(
               result.id,
               p.razorpay_payment_id,
@@ -522,6 +534,7 @@ function QRPass({ booking }: { booking: Booking }) {
   useEffect(() => {
     loadScript("/vendor/qrcode.js")
       .then(() => {
+        if (!window.qrcode) return;
         const qr = window.qrcode(0, "M");
         qr.addData(
           "YATRA:" + booking.payment.toUpperCase() + ":" + booking.code,

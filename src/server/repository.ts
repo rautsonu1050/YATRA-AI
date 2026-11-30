@@ -1,13 +1,11 @@
 import type {
   State,
   Trip,
-  TripDay,
   Item,
   Booking,
   Expense,
   Business,
   Offer,
-  Profile,
   Notice,
 } from "../lib/types";
 import type { Actor } from "./auth";

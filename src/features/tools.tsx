@@ -410,10 +410,11 @@ export default function Toolkit() {
 export function Currency() {
   const { trip } = useYatra();
   const [tab, setTab] = useState("Converter");
-  const [rates, setRates] = useState<{
+  type CurrencyRates = {
     data: { rates: Record<string, number>; updated: string };
     source: Provenance;
-  } | null>(null);
+  };
+  const [rates, setRates] = useState<CurrencyRates | null>(null);
   const [amount, setAmount] = useState(100);
   const [from, setFrom] = useState("USD");
   const [to, setTo] = useState("INR");
@@ -429,15 +430,30 @@ export function Currency() {
   const [error, setError] = useState("");
   const load = () => {
     setBusy(true);
-    api<any>("currency")
+    api<CurrencyRates>("currency")
       .then((r) => {
         setRates(r);
         setError("");
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => setError((e as Error).message))
       .finally(() => setBusy(false));
   };
-  useEffect(load, []);
+  useEffect(() => {
+    let active = true;
+    api<CurrencyRates>("currency")
+      .then((r) => {
+        if (active) {
+          setRates(r);
+          setError("");
+        }
+      })
+      .catch((e) => {
+        if (active) setError((e as Error).message);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const available = [
     "INR",
     "USD",
@@ -762,6 +778,16 @@ export function Currency() {
     </>
   );
 }
+type TransportOption = {
+  carrier?: string;
+  name?: string;
+  origin: string;
+  destination: string;
+  departure: string;
+  duration: string;
+  price: number;
+};
+
 function TransportSearch() {
   const { trip } = useYatra();
   const [origin, setOrigin] = useState(trip?.preferences.origin || "Mumbai");
@@ -772,7 +798,7 @@ function TransportSearch() {
   const [mode, setMode] = useState("Flight");
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<{
-    data: any[];
+    data: TransportOption[];
     source: Provenance;
   } | null>(null);
   const search = async (e: React.FormEvent) => {

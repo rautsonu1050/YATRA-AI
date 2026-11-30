@@ -54,23 +54,22 @@ export default function ProfilePage() {
   const { state, trip, mutate, setCity } = useYatra();
   const params = useSearchParams();
   const router = useRouter();
-  const [p, setP] = useState<Profile | null>(null);
+  const [draft, setDraft] = useState<Profile | null>(null);
   const [busy, setBusy] = useState(false);
   const [sos, setSos] = useState(params.get("sos") === "1");
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(
     null,
   );
-  useEffect(() => {
-    if (state) setP(state.profile);
-  }, [state?.profile]);
+  const p = draft ?? state?.profile ?? null;
   if (!p) return null;
   const field = <K extends keyof Profile>(k: K, value: Profile[K]) =>
-    setP({ ...p, [k]: value });
+    setDraft({ ...p, [k]: value });
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
       await mutate("profile", { profile: p }, "Preferences saved");
+      setDraft(null);
       if (cities.some((c) => c.name === p.city)) setCity(p.city);
     } catch {
     } finally {
@@ -511,30 +510,43 @@ export function Auth({
   const [reset, setReset] = useState(false);
   useEffect(() => {
     if (!callback) return;
-    const url = new URL(window.location.href);
-    const hash = new URLSearchParams(url.hash.slice(1));
-    const code = url.searchParams.get("code");
-    const token = hash.get("access_token");
-    if (hash.get("type") === "recovery" && token) {
-      setResetToken(token);
-      setReset(true);
-      window.history.replaceState(null, "", "/auth-return");
-      return;
-    }
-    if (code || token) {
-      setBusy(true);
-      api<any>(
-        "auth",
-        code ? { action: "exchange", code } : { action: "token", token },
-      )
-        .then(async () => {
-          window.history.replaceState(null, "", "/auth-return");
-          await refresh();
-          router.push("/");
-        })
-        .catch((e) => setMessage(e.message))
-        .finally(() => setBusy(false));
-    } else setMessage("This sign-in link is incomplete. Please sign in again.");
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const url = new URL(window.location.href);
+      const hash = new URLSearchParams(url.hash.slice(1));
+      const code = url.searchParams.get("code");
+      const token = hash.get("access_token");
+      if (hash.get("type") === "recovery" && token) {
+        setResetToken(token);
+        setReset(true);
+        window.history.replaceState(null, "", "/auth-return");
+        return;
+      }
+      if (code || token) {
+        setBusy(true);
+        api<{ role?: Role }>(
+          "auth",
+          code ? { action: "exchange", code } : { action: "token", token },
+        )
+          .then(async () => {
+            window.history.replaceState(null, "", "/auth-return");
+            await refresh();
+            router.push("/");
+          })
+          .catch((e) => {
+            if (active) setMessage((e as Error).message);
+          })
+          .finally(() => {
+            if (active) setBusy(false);
+          });
+      } else {
+        setMessage("This sign-in link is incomplete. Please sign in again.");
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [callback, refresh, router]);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -546,7 +558,7 @@ export function Auth({
     setMessage("");
     try {
       if (reset) {
-        const r = await api<any>("auth", {
+        const r = await api<{ message: string }>("auth", {
           action: "reset",
           token: resetToken,
           password,
@@ -556,7 +568,7 @@ export function Auth({
         setResetToken("");
         return;
       }
-      const r = await api<any>("auth", {
+      const r = await api<{ message?: string; role?: Role }>("auth", {
         action: register ? "register" : "login",
         name,
         email,

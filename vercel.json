@@ -1,0 +1,5 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "DEPLOY_TARGET=vercel NITRO_PRESET=vercel npm run build"
+}

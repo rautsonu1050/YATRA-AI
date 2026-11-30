@@ -323,6 +323,11 @@ test("business offers require verification; admin review, offer edits and pauses
     title: "Local craft lesson",
     description: "A sample traveler craft experience",
     discount: 10,
+    price: 500,
+    food: "Artisan tea and local snacks",
+    location: "Chandni Chowk, Delhi",
+    lat: 28.6506,
+    lng: 77.2303,
     timeWindow: "10:00 - 12:00",
     target: "Culture travelers",
   };

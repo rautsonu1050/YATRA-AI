@@ -7,7 +7,6 @@
 import {
   useId,
   useState,
-  useEffect,
   type ReactNode,
   type ComponentType,
 } from "react";
@@ -341,8 +340,8 @@ export function Photo({
   className?: string;
   eager?: boolean;
 }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === src;
   return failed || !src ? (
     <div className={"photo-fallback " + className} role="img" aria-label={alt}>
       <MapPin size={28} />
@@ -355,7 +354,7 @@ export function Photo({
       className={className}
       loading={eager ? "eager" : "lazy"}
       decoding="async"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
     />
   );
 }
